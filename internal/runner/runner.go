@@ -102,14 +102,23 @@ func Run(ctx context.Context, cfg Config, stdout, stderr io.Writer) []Result {
 	return results
 }
 
-func runHost(ctx context.Context, cfg Config, host, label string, stdout, stderr io.Writer, outMu, errMu *sync.Mutex) Result {
-	hostCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
-	defer cancel()
-
+// SSHCommand returns the argv that would be passed to the local ssh binary
+// for host: cfg's ssh options, the destination, and the remote grep
+// invocation with each grep argument POSIX-shell-quoted (see
+// internal/shellquote) so it survives the remote shell ssh hands it to.
+func SSHCommand(cfg Config, host string) []string {
 	args := make([]string, 0, len(cfg.SSHArgs)+2+len(cfg.GrepArgs))
 	args = append(args, cfg.SSHArgs...)
 	args = append(args, host, "grep")
 	args = append(args, shellquote.QuoteAll(cfg.GrepArgs)...)
+	return args
+}
+
+func runHost(ctx context.Context, cfg Config, host, label string, stdout, stderr io.Writer, outMu, errMu *sync.Mutex) Result {
+	hostCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
+	defer cancel()
+
+	args := SSHCommand(cfg, host)
 
 	cmd := exec.CommandContext(hostCtx, sshBinary, args...)
 

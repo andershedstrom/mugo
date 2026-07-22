@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,46 @@ func TestMaybeForceGrepColor_RespectsExistingColorFlag(t *testing.T) {
 		if len(got) != len(in) || got[0] != in[0] {
 			t.Errorf("maybeForceGrepColor(%v) = %v, want unchanged", in, got)
 		}
+	}
+}
+
+func TestDryRun_PrintsCommandPerHostWithoutRunning(t *testing.T) {
+	cfg := Config{
+		Hosts:    []string{"web1", "web2"},
+		SSHArgs:  []string{"-i", "/key"},
+		GrepArgs: []string{"-i", "ERROR"},
+	}
+	var out strings.Builder
+	code := dryRun(cfg, &out)
+	if code != 0 {
+		t.Errorf("dryRun exit code = %d, want 0", code)
+	}
+	want := "web1: ssh -i /key web1 grep '-i' 'ERROR'\nweb2: ssh -i /key web2 grep '-i' 'ERROR'\n"
+	if out.String() != want {
+		t.Errorf("dryRun output = %q, want %q", out.String(), want)
+	}
+}
+
+func TestParseConfig_DryRunDefaultsFalse(t *testing.T) {
+	var errOut strings.Builder
+	cfg, err := parseConfig([]string{"--hosts", "h1", "--", "pattern"}, &errOut)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.DryRun {
+		t.Error("DryRun = true, want false by default")
+	}
+}
+
+func TestRun_DryRunNeverContactsHosts(t *testing.T) {
+	var out, errOut strings.Builder
+	code := Run([]string{"--hosts", "unreachable.invalid", "--dry-run", "--", "-i", "ERROR"}, &out, &errOut)
+	if code != 0 {
+		t.Errorf("Run(--dry-run) = %d, want 0; stderr = %q", code, errOut.String())
+	}
+	want := "unreachable.invalid: ssh unreachable.invalid grep '-i' 'ERROR'\n"
+	if out.String() != want {
+		t.Errorf("stdout = %q, want %q", out.String(), want)
 	}
 }
 
@@ -277,6 +318,20 @@ func TestRun_HelpReturnsZero(t *testing.T) {
 	code := Run([]string{"--help"}, &out, &errOut)
 	if code != 0 {
 		t.Errorf("Run(--help) = %d, want 0", code)
+	}
+}
+
+func TestRun_HelpShowsDoubleDashFlags(t *testing.T) {
+	var out, errOut strings.Builder
+	Run([]string{"--help"}, &out, &errOut)
+
+	for _, want := range []string{"--hosts", "--group", "--color", "--dry-run"} {
+		if !strings.Contains(errOut.String(), want) {
+			t.Errorf("help output missing %q; got:\n%s", want, errOut.String())
+		}
+	}
+	if regexp.MustCompile(`(?m)^  -[a-z]`).MatchString(errOut.String()) {
+		t.Errorf("help output has a single-dash flag line; got:\n%s", errOut.String())
 	}
 }
 

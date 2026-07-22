@@ -15,6 +15,23 @@ func useFakeSSH(t *testing.T) {
 	t.Cleanup(func() { sshBinary = prev })
 }
 
+func TestSSHCommand(t *testing.T) {
+	cfg := Config{
+		SSHArgs:  []string{"-i", "/key", "-J", "bastion"},
+		GrepArgs: []string{"-i", "-r", "ERROR"},
+	}
+	got := SSHCommand(cfg, "web1")
+	want := []string{"-i", "/key", "-J", "bastion", "web1", "grep", "'-i'", "'-r'", "'ERROR'"}
+	if len(got) != len(want) {
+		t.Fatalf("SSHCommand = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("SSHCommand[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
 func TestRunHost_EchoesArgvWithQuotedGrepArgs(t *testing.T) {
 	useFakeSSH(t)
 	t.Setenv("FAKE_SSH_MODE", "echo")

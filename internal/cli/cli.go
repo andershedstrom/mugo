@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"regexp"
 	"strings"
 	"time"
 
@@ -16,6 +17,26 @@ import (
 	"github.com/andershedstrom/mugo/internal/runner"
 )
 
+// singleDashFlagLine matches the "  -name" line prefix that flag.FlagSet's
+// PrintDefaults always emits, regardless of how many dashes the flag was
+// defined with. mugo's own flags are all long-form, so the help output
+// should show them as "--name" to match how they're actually typed.
+var singleDashFlagLine = regexp.MustCompile(`(?m)^(  )-`)
+
+// Version is mugo's release version, shown in --help output.
+const Version = "0.1.0"
+
+// banner can't be a raw string (backtick-delimited) since the art itself
+// contains literal backtick characters.
+const banner = "\n" +
+	"        .-. .-.  ,--,    .---.  \n" +
+	"|\\    /|| | | |.' .'    / .-. ) \n" +
+	"|(\\  / || | | ||  |  __ | | |(_)\n" +
+	"(_)\\/  || | | |\\  \\ ( _)| | | | \n" +
+	"| \\  / || `-')| \\  `-) )\\ `-' / \n" +
+	"| |\\/| |`---(_) )\\____/  )---'  \n" +
+	"'-'  '-'       (__)     (_)     \n"
+
 const usage = `mugo runs grep in parallel over ssh against a list of hosts.
 
 Usage:
@@ -23,10 +44,12 @@ Usage:
   mugo --hosts host1,host2,... [--ssh-args "ssh options"] [--parallel N] [--timeout D] [--output grouped|raw] -- <grep args...>
   mugo --group name [--config path] [--ssh-args "ssh options"] [--parallel N] [--timeout D] [--output grouped|raw] -- <grep args...>
 
-Example:
+Examples:
 
-  mugo --hosts host1,host2,host3 --ssh-args "-i ~/.ssh/id_rsa -J bastion.example.com" --parallel 10 -- -i -A 3 -B 2 -r 'ERROR' /var/log
+  mugo --hosts host1,host2,host3 -- -i -r 'ERROR' /var/log
+  mugo --hosts db1.internal --ssh-args "-i ~/.ssh/id_rsa -J bastion.example.com" -- -A 3 -B 2 'panic' /var/log/app.log
   mugo --group prod -- -i -r 'ERROR' /var/log
+  mugo --hosts host1,host2 --dry-run -- -i -r 'ERROR' /var/log
 
 Flags:
 `
@@ -43,6 +66,7 @@ type Config struct {
 	Timeout    time.Duration
 	ColorMode  string // "auto", "always", or "never"
 	OutputMode string // "grouped" or "raw"
+	DryRun     bool
 }
 
 // Run parses args, executes the grep-over-ssh fan-out, and returns the
@@ -55,6 +79,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		}
 		fmt.Fprintln(stderr, "mugo:", err)
 		return 2
+	}
+
+	if cfg.DryRun {
+		return dryRun(cfg, stdout)
 	}
 
 	stdoutColor := color.Enabled(cfg.ColorMode, stdout)
@@ -71,6 +99,17 @@ func Run(args []string, stdout, stderr io.Writer) int {
 
 	printSummary(results, cfg.ColorMode, stderr)
 	return reportExitCode(results, stderr, cfg.ColorMode)
+}
+
+// dryRun prints, for every host, the exact ssh command that would be run —
+// including the POSIX-shell-quoted grep arguments — without contacting any
+// host. It always returns exit code 0, since nothing was actually attempted.
+func dryRun(cfg Config, stdout io.Writer) int {
+	for _, host := range cfg.Hosts {
+		args := runner.SSHCommand(runner.Config{SSHArgs: cfg.SSHArgs, GrepArgs: cfg.GrepArgs}, host)
+		fmt.Fprintf(stdout, "%s: ssh %s\n", host, strings.Join(args, " "))
+	}
+	return 0
 }
 
 // maybeForceGrepColor prepends --color=always to grepArgs when colorEnabled
@@ -126,8 +165,15 @@ func parseConfig(args []string, errOut io.Writer) (Config, error) {
 	fs := flag.NewFlagSet("mugo", flag.ContinueOnError)
 	fs.SetOutput(errOut)
 	fs.Usage = func() {
+		fmt.Fprint(errOut, banner)
+		fmt.Fprintf(errOut, "mugo %s\n\n", Version)
 		fmt.Fprint(errOut, usage)
+
+		var defaults strings.Builder
+		fs.SetOutput(&defaults)
 		fs.PrintDefaults()
+		fs.SetOutput(errOut)
+		fmt.Fprint(errOut, singleDashFlagLine.ReplaceAllString(defaults.String(), "$1--"))
 	}
 
 	hostsFlag := fs.String("hosts", "", "comma-separated list of hosts to run grep on (required, unless --group is used)")
@@ -138,6 +184,7 @@ func parseConfig(args []string, errOut io.Writer) (Config, error) {
 	timeoutFlag := fs.Duration("timeout", defaultTimeout, "per-host timeout")
 	colorFlag := fs.String("color", "auto", `when to colorize output: "auto", "always", or "never" (also forces remote grep's own --color=always unless already specified)`)
 	outputFlag := fs.String("output", "grouped", `how to display output: "grouped" (each host's lines kept together) or "raw" (interleaved as it arrives)`)
+	dryRunFlag := fs.Bool("dry-run", false, "print the ssh command that would be run for each host, without running it")
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -181,6 +228,7 @@ func parseConfig(args []string, errOut io.Writer) (Config, error) {
 		Timeout:    *timeoutFlag,
 		ColorMode:  *colorFlag,
 		OutputMode: *outputFlag,
+		DryRun:     *dryRunFlag,
 	}, nil
 }
 

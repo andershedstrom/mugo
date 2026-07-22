@@ -1,5 +1,17 @@
 # mugo
 
+```
+        .-. .-.  ,--,    .---.  
+|\    /|| | | |.' .'    / .-. ) 
+|(\  / || | | ||  |  __ | | |(_)
+(_)\/  || | | |\  \ ( _)| | | | 
+| \  / || `-')| \  `-) )\ `-' / 
+| |\/| |`---(_) )\____/  )---'  
+'-'  '-'       (__)     (_)     
+```
+
+Current version: **0.1.0**
+
 `mugo` runs `grep` in parallel over SSH against a list of hosts — think of it
 as a minimal, purpose-built `pssh`/`parallel-ssh` for grep. It shells out to
 your system's real `ssh` binary, so anything your `ssh` already supports
@@ -34,6 +46,9 @@ Or run it directly during development:
 go run ./cmd/mugo --hosts host1,host2 -- -i 'ERROR' /var/log
 ```
 
+Run `mugo --help` (or `-h`) any time for the full flag reference and usage
+examples, shown with the banner above and the current version.
+
 ## Usage
 
 ```
@@ -51,6 +66,7 @@ mugo --group name [--config path] [--ssh-args "ssh options"] [--parallel N] [--t
 | `--timeout`   | `30s`                | Per-host timeout. |
 | `--color`     | `auto`               | `auto`, `always`, or `never` — colors each host's line prefix (a distinct color per hostname), colors the per-host summary, and forces remote grep's own `--color=always` unless you've already passed your own `--color` flag after `--`. |
 | `--output`    | `grouped`            | `grouped` keeps each host's lines together as one block, printed as soon as that host finishes. `raw` streams lines from all hosts interleaved in real time as they arrive. |
+| `--dry-run`   | `false`              | Print the ssh command that would be run for each host (including the shell-quoted grep arguments) without contacting any host. |
 
 ## Examples
 
@@ -76,6 +92,17 @@ Force colored match highlighting even when `--color` is left at its default:
 
 ```
 mugo --hosts web1,web2 --color always -- -i -r 'ERROR' /var/log
+```
+
+See exactly what would run on each host, without touching any of them —
+useful for sanity-checking quoting or flags before firing at a real fleet:
+
+```
+mugo --hosts web1,web2 --dry-run -- -i -A 3 'ERROR' /var/log
+```
+```
+web1: ssh web1 grep '-i' '-A' '3' 'ERROR'
+web2: ssh web2 grep '-i' '-A' '3' 'ERROR'
 ```
 
 ### Host groups via a config file
