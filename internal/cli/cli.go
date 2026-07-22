@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andershedstrom/mugo/internal/config"
 	"github.com/andershedstrom/mugo/internal/runner"
 )
 
@@ -19,10 +20,12 @@ const usage = `mugo runs grep in parallel over ssh against a list of hosts.
 Usage:
 
   mugo --hosts host1,host2,... [--ssh-args "ssh options"] [--parallel N] [--timeout D] -- <grep args...>
+  mugo --group name [--config path] [--ssh-args "ssh options"] [--parallel N] [--timeout D] -- <grep args...>
 
 Example:
 
   mugo --hosts host1,host2,host3 --ssh-args "-i ~/.ssh/id_rsa -J bastion.example.com" --parallel 10 -- -i -A 3 -B 2 -r 'ERROR' /var/log
+  mugo --group prod -- -i -r 'ERROR' /var/log
 
 Flags:
 `
@@ -81,7 +84,9 @@ func parseConfig(args []string, errOut io.Writer) (Config, error) {
 		fs.PrintDefaults()
 	}
 
-	hostsFlag := fs.String("hosts", "", "comma-separated list of hosts to run grep on (required)")
+	hostsFlag := fs.String("hosts", "", "comma-separated list of hosts to run grep on (required, unless --group is used)")
+	groupFlag := fs.String("group", "", "name of a host group from the config file (mutually exclusive with --hosts)")
+	configFlag := fs.String("config", "", "path to the YAML config file (default: ~/.mugo; only used with --group)")
 	sshArgsFlag := fs.String("ssh-args", "", `ssh options, e.g. "-i ~/.ssh/id_rsa -J bastion.example.com" (whitespace-split, no quote support)`)
 	parallelFlag := fs.Int("parallel", 0, "max concurrent ssh connections (default: min(len(hosts), 10))")
 	timeoutFlag := fs.Duration("timeout", defaultTimeout, "per-host timeout")
@@ -90,9 +95,9 @@ func parseConfig(args []string, errOut io.Writer) (Config, error) {
 		return Config{}, err
 	}
 
-	hosts := splitAndTrim(*hostsFlag)
-	if len(hosts) == 0 {
-		return Config{}, errors.New("no hosts specified (use --hosts host1,host2,...)")
+	hosts, err := resolveHosts(*hostsFlag, *groupFlag, *configFlag)
+	if err != nil {
+		return Config{}, err
 	}
 
 	grepArgs := fs.Args()
@@ -115,6 +120,42 @@ func parseConfig(args []string, errOut io.Writer) (Config, error) {
 		Parallel: parallel,
 		Timeout:  *timeoutFlag,
 	}, nil
+}
+
+// resolveHosts determines the host list from exactly one of --hosts or
+// --group. It enforces that the two are mutually exclusive, that --config
+// is only meaningful alongside --group, and that at least one of --hosts or
+// --group is given.
+func resolveHosts(hostsFlag, groupFlag, configFlag string) ([]string, error) {
+	if hostsFlag != "" && groupFlag != "" {
+		return nil, errors.New("--hosts and --group are mutually exclusive")
+	}
+
+	if groupFlag == "" {
+		if configFlag != "" {
+			return nil, errors.New("--config has no effect without --group")
+		}
+		hosts := splitAndTrim(hostsFlag)
+		if len(hosts) == 0 {
+			return nil, errors.New("no hosts specified (use --hosts host1,host2,... or --group name)")
+		}
+		return hosts, nil
+	}
+
+	path := configFlag
+	if path == "" {
+		var err error
+		path, err = config.DefaultPath()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	cfg, err := config.Load(path)
+	if err != nil {
+		return nil, err
+	}
+	return cfg.Group(groupFlag)
 }
 
 func splitAndTrim(s string) []string {

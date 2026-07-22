@@ -2,6 +2,8 @@ package cli
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -124,6 +126,84 @@ func TestParseConfig_ExplicitTimeout(t *testing.T) {
 	}
 	if cfg.Timeout != 5*time.Second {
 		t.Errorf("Timeout = %v, want 5s", cfg.Timeout)
+	}
+}
+
+func writeTempConfig(t *testing.T, dir, contents string) string {
+	t.Helper()
+	path := filepath.Join(dir, ".mugo")
+	if err := os.WriteFile(path, []byte(contents), 0o644); err != nil {
+		t.Fatalf("writing temp config: %v", err)
+	}
+	return path
+}
+
+func TestParseConfig_HostsAndGroupMutuallyExclusive(t *testing.T) {
+	var errOut strings.Builder
+	_, err := parseConfig([]string{"--hosts", "h1", "--group", "prod", "--", "pattern"}, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "mutually exclusive") {
+		t.Errorf("err = %v, want it to mention mutually exclusive", err)
+	}
+}
+
+func TestParseConfig_ConfigWithoutGroupIsError(t *testing.T) {
+	var errOut strings.Builder
+	_, err := parseConfig([]string{"--config", "/some/path", "--", "pattern"}, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "--config has no effect") {
+		t.Errorf("err = %v, want it to mention --config has no effect", err)
+	}
+}
+
+func TestParseConfig_GroupResolvesHostsFromConfigFile(t *testing.T) {
+	path := writeTempConfig(t, t.TempDir(), "prod:\n  - web1\n  - web2\n")
+	var errOut strings.Builder
+	cfg, err := parseConfig([]string{"--group", "prod", "--config", path, "--", "pattern"}, &errOut)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := []string{"web1", "web2"}
+	if len(cfg.Hosts) != len(want) || cfg.Hosts[0] != want[0] || cfg.Hosts[1] != want[1] {
+		t.Errorf("Hosts = %v, want %v", cfg.Hosts, want)
+	}
+}
+
+func TestParseConfig_UnknownGroupListsAvailableGroups(t *testing.T) {
+	path := writeTempConfig(t, t.TempDir(), "prod:\n  - web1\nstaging:\n  - web2\n")
+	var errOut strings.Builder
+	_, err := parseConfig([]string{"--group", "qa", "--config", path, "--", "pattern"}, &errOut)
+	if err == nil {
+		t.Fatal("expected error for unknown group")
+	}
+	for _, want := range []string{"qa", "prod", "staging"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("err = %v, want it to mention %q", err, want)
+		}
+	}
+}
+
+func TestParseConfig_GroupDefaultConfigPath(t *testing.T) {
+	home := t.TempDir()
+	writeTempConfig(t, home, "prod:\n  - web1\n")
+	t.Setenv("HOME", home)
+
+	var errOut strings.Builder
+	cfg, err := parseConfig([]string{"--group", "prod", "--", "pattern"}, &errOut)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(cfg.Hosts) != 1 || cfg.Hosts[0] != "web1" {
+		t.Errorf("Hosts = %v, want [web1]", cfg.Hosts)
+	}
+}
+
+func TestParseConfig_GroupMissingConfigFile(t *testing.T) {
+	home := t.TempDir() // no .mugo written here
+	t.Setenv("HOME", home)
+
+	var errOut strings.Builder
+	_, err := parseConfig([]string{"--group", "prod", "--", "pattern"}, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "does not exist") {
+		t.Errorf("err = %v, want it to mention the config file does not exist", err)
 	}
 }
 
