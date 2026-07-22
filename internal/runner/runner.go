@@ -4,6 +4,7 @@ package runner
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -13,11 +14,17 @@ import (
 	"sync"
 	"time"
 
+	"github.com/andershedstrom/mugo/internal/color"
 	"github.com/andershedstrom/mugo/internal/shellquote"
 )
 
 // sshBinary is overridden in tests to point at a fake ssh script.
 var sshBinary = "ssh"
+
+// groupSeparator is printed between consecutive hosts' blocks in grouped
+// mode, so their output stays visually distinguishable even though each
+// line is already host-prefixed.
+const groupSeparator = "----------------------------------------"
 
 // Config describes one fan-out run across hosts.
 type Config struct {
@@ -26,6 +33,16 @@ type Config struct {
 	GrepArgs []string
 	Parallel int
 	Timeout  time.Duration
+
+	// Grouped, when true, keeps each host's stdout/stderr lines together as
+	// one contiguous block (flushed once that host finishes) instead of
+	// interleaving lines from different hosts as they arrive in real time.
+	Grouped bool
+
+	// Color, when true, colors each host's line prefix with a color picked
+	// deterministically per hostname, so different hosts are visually
+	// distinguishable at a glance.
+	Color bool
 }
 
 // Result is the outcome of running grep on a single host.
@@ -36,14 +53,19 @@ type Result struct {
 }
 
 // Run fans out cfg.GrepArgs to every host in cfg.Hosts via ssh, bounded by
-// cfg.Parallel concurrent connections, streaming output prefixed with the
-// host name to stdout/stderr as it arrives.
+// cfg.Parallel concurrent connections. When cfg.Grouped is false, output is
+// streamed prefixed with the host name to stdout/stderr as it arrives, and
+// lines from different hosts may interleave. When cfg.Grouped is true, each
+// host's output is buffered privately and flushed as one contiguous block
+// as soon as that host finishes, so a host's lines are never split up by
+// another host's output.
 func Run(ctx context.Context, cfg Config, stdout, stderr io.Writer) []Result {
 	sem := make(chan struct{}, cfg.Parallel)
 	var wg sync.WaitGroup
 	results := make([]Result, len(cfg.Hosts))
 
 	var outMu, errMu sync.Mutex
+	firstBlock := true
 
 	for i, host := range cfg.Hosts {
 		wg.Add(1)
@@ -51,14 +73,36 @@ func Run(ctx context.Context, cfg Config, stdout, stderr io.Writer) []Result {
 		go func(i int, host string) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			results[i] = runHost(ctx, cfg, host, stdout, stderr, &outMu, &errMu)
+
+			label := color.Paint(cfg.Color, color.HostColor(host), host)
+
+			if !cfg.Grouped {
+				results[i] = runHost(ctx, cfg, host, label, stdout, stderr, &outMu, &errMu)
+				return
+			}
+
+			var hostOut, hostErr bytes.Buffer
+			var privateOutMu, privateErrMu sync.Mutex
+			results[i] = runHost(ctx, cfg, host, label, &hostOut, &hostErr, &privateOutMu, &privateErrMu)
+
+			outMu.Lock()
+			if !firstBlock {
+				fmt.Fprintln(stdout, groupSeparator)
+			}
+			firstBlock = false
+			stdout.Write(hostOut.Bytes())
+			outMu.Unlock()
+
+			errMu.Lock()
+			stderr.Write(hostErr.Bytes())
+			errMu.Unlock()
 		}(i, host)
 	}
 	wg.Wait()
 	return results
 }
 
-func runHost(ctx context.Context, cfg Config, host string, stdout, stderr io.Writer, outMu, errMu *sync.Mutex) Result {
+func runHost(ctx context.Context, cfg Config, host, label string, stdout, stderr io.Writer, outMu, errMu *sync.Mutex) Result {
 	hostCtx, cancel := context.WithTimeout(ctx, cfg.Timeout)
 	defer cancel()
 
@@ -84,8 +128,8 @@ func runHost(ctx context.Context, cfg Config, host string, stdout, stderr io.Wri
 
 	var pipeWG sync.WaitGroup
 	pipeWG.Add(2)
-	go func() { defer pipeWG.Done(); streamLines(stdoutPipe, stdout, host, outMu) }()
-	go func() { defer pipeWG.Done(); streamLines(stderrPipe, stderr, host, errMu) }()
+	go func() { defer pipeWG.Done(); streamLines(stdoutPipe, stdout, label, outMu) }()
+	go func() { defer pipeWG.Done(); streamLines(stderrPipe, stderr, label, errMu) }()
 	pipeWG.Wait() // must drain both pipes before Wait, per os/exec docs
 
 	err = cmd.Wait()
@@ -102,13 +146,13 @@ func runHost(ctx context.Context, cfg Config, host string, stdout, stderr io.Wri
 	}
 }
 
-func streamLines(r io.Reader, w io.Writer, host string, mu *sync.Mutex) {
+func streamLines(r io.Reader, w io.Writer, prefix string, mu *sync.Mutex) {
 	reader := bufio.NewReader(r)
 	for {
 		line, err := reader.ReadString('\n')
 		if len(line) > 0 {
 			mu.Lock()
-			fmt.Fprintf(w, "%s: %s", host, line)
+			fmt.Fprintf(w, "%s: %s", prefix, line)
 			if !strings.HasSuffix(line, "\n") {
 				fmt.Fprintln(w)
 			}

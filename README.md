@@ -37,8 +37,8 @@ go run ./cmd/mugo --hosts host1,host2 -- -i 'ERROR' /var/log
 ## Usage
 
 ```
-mugo --hosts host1,host2,... [--ssh-args "ssh options"] [--parallel N] [--timeout D] [--color auto|always|never] -- <grep args...>
-mugo --group name [--config path] [--ssh-args "ssh options"] [--parallel N] [--timeout D] [--color auto|always|never] -- <grep args...>
+mugo --hosts host1,host2,... [--ssh-args "ssh options"] [--parallel N] [--timeout D] [--color auto|always|never] [--output grouped|raw] -- <grep args...>
+mugo --group name [--config path] [--ssh-args "ssh options"] [--parallel N] [--timeout D] [--color auto|always|never] [--output grouped|raw] -- <grep args...>
 ```
 
 | Flag          | Default              | Description |
@@ -49,7 +49,8 @@ mugo --group name [--config path] [--ssh-args "ssh options"] [--parallel N] [--t
 | `--ssh-args`  | `""`                 | ssh options, e.g. `"-i ~/.ssh/id_rsa -J bastion.example.com"` (whitespace-split, no quote support). |
 | `--parallel`  | `min(len(hosts), 10)`| Max concurrent ssh connections. |
 | `--timeout`   | `30s`                | Per-host timeout. |
-| `--color`     | `auto`               | `auto`, `always`, or `never` — colors the per-host summary and, when enabled, forces remote grep's own `--color=always` unless you've already passed your own `--color` flag after `--`. |
+| `--color`     | `auto`               | `auto`, `always`, or `never` — colors each host's line prefix (a distinct color per hostname), colors the per-host summary, and forces remote grep's own `--color=always` unless you've already passed your own `--color` flag after `--`. |
+| `--output`    | `grouped`            | `grouped` keeps each host's lines together as one block, printed as soon as that host finishes. `raw` streams lines from all hosts interleaved in real time as they arrive. |
 
 ## Examples
 
@@ -106,11 +107,30 @@ Only flat `group: [hosts...]` mappings are supported — no per-group
 
 ## Output
 
-Each output line is prefixed with the originating host, and stdout/stderr
-are streamed as they arrive so slow hosts don't block fast ones:
+Each output line is prefixed with the originating host. When color is
+enabled, each hostname gets its own color, picked deterministically from its
+name — so the same host always gets the same color, run after run, making
+it easy to visually track a given host across interleaved or grouped
+output. By default
+(`--output grouped`), each host's lines are kept together as one
+contiguous block, printed as soon as that host finishes — so output from a
+fast host never gets interrupted by a slower one:
 
 ```
+web1: 2026-07-22 10:00:01 INFO starting up
 web1: 2026-07-22 10:00:02 ERROR disk full on /var
+web2: 2026-07-22 10:00:03 INFO retrying
+web2: 2026-07-22 10:00:04 ERROR connection refused
+```
+
+Use `--output raw` to instead stream lines from all hosts interleaved in
+real time as they arrive, which can be useful for watching a fleet-wide
+event happen live:
+
+```
+web2: 2026-07-22 10:00:03 INFO retrying
+web1: 2026-07-22 10:00:02 ERROR disk full on /var
+web1: 2026-07-22 10:00:01 INFO starting up
 web2: 2026-07-22 10:00:04 ERROR connection refused
 ```
 

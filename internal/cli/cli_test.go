@@ -13,14 +13,14 @@ import (
 
 func TestMaybeForceGrepColor_DisabledLeavesArgsUnchanged(t *testing.T) {
 	in := []string{"-i", "-r", "ERROR"}
-	got := maybeForceGrepColor(in, "never", os.Stdout)
+	got := maybeForceGrepColor(in, false)
 	if len(got) != len(in) || got[0] != in[0] {
 		t.Errorf("maybeForceGrepColor = %v, want unchanged %v", got, in)
 	}
 }
 
 func TestMaybeForceGrepColor_PrependsColorAlwaysWhenEnabled(t *testing.T) {
-	got := maybeForceGrepColor([]string{"-i", "-r", "ERROR"}, "always", &strings.Builder{})
+	got := maybeForceGrepColor([]string{"-i", "-r", "ERROR"}, true)
 	want := []string{"--color=always", "-i", "-r", "ERROR"}
 	if len(got) != len(want) {
 		t.Fatalf("maybeForceGrepColor = %v, want %v", got, want)
@@ -39,18 +39,10 @@ func TestMaybeForceGrepColor_RespectsExistingColorFlag(t *testing.T) {
 		{"--color=never", "-i", "ERROR"},
 	}
 	for _, in := range cases {
-		got := maybeForceGrepColor(in, "always", &strings.Builder{})
+		got := maybeForceGrepColor(in, true)
 		if len(got) != len(in) || got[0] != in[0] {
 			t.Errorf("maybeForceGrepColor(%v) = %v, want unchanged", in, got)
 		}
-	}
-}
-
-func TestMaybeForceGrepColor_AutoNonTerminalLeavesUnchanged(t *testing.T) {
-	in := []string{"-i", "ERROR"}
-	got := maybeForceGrepColor(in, "auto", &strings.Builder{})
-	if len(got) != len(in) || got[0] != in[0] {
-		t.Errorf("maybeForceGrepColor = %v, want unchanged %v", got, in)
 	}
 }
 
@@ -169,6 +161,36 @@ func TestParseConfig_ExplicitTimeout(t *testing.T) {
 	}
 	if cfg.Timeout != 5*time.Second {
 		t.Errorf("Timeout = %v, want 5s", cfg.Timeout)
+	}
+}
+
+func TestParseConfig_OutputModeDefaultsToGrouped(t *testing.T) {
+	var errOut strings.Builder
+	cfg, err := parseConfig([]string{"--hosts", "h1", "--", "pattern"}, &errOut)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.OutputMode != "grouped" {
+		t.Errorf("OutputMode = %q, want %q", cfg.OutputMode, "grouped")
+	}
+}
+
+func TestParseConfig_ExplicitOutputMode(t *testing.T) {
+	var errOut strings.Builder
+	cfg, err := parseConfig([]string{"--hosts", "h1", "--output", "raw", "--", "pattern"}, &errOut)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.OutputMode != "raw" {
+		t.Errorf("OutputMode = %q, want %q", cfg.OutputMode, "raw")
+	}
+}
+
+func TestParseConfig_InvalidOutputValue(t *testing.T) {
+	var errOut strings.Builder
+	_, err := parseConfig([]string{"--hosts", "h1", "--output", "fancy", "--", "pattern"}, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "invalid --output value") {
+		t.Errorf("err = %v, want it to mention invalid --output value", err)
 	}
 }
 

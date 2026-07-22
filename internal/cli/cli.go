@@ -20,8 +20,8 @@ const usage = `mugo runs grep in parallel over ssh against a list of hosts.
 
 Usage:
 
-  mugo --hosts host1,host2,... [--ssh-args "ssh options"] [--parallel N] [--timeout D] -- <grep args...>
-  mugo --group name [--config path] [--ssh-args "ssh options"] [--parallel N] [--timeout D] -- <grep args...>
+  mugo --hosts host1,host2,... [--ssh-args "ssh options"] [--parallel N] [--timeout D] [--output grouped|raw] -- <grep args...>
+  mugo --group name [--config path] [--ssh-args "ssh options"] [--parallel N] [--timeout D] [--output grouped|raw] -- <grep args...>
 
 Example:
 
@@ -36,12 +36,13 @@ const defaultTimeout = 30 * time.Second
 
 // Config is the fully parsed and validated set of options for one mugo run.
 type Config struct {
-	Hosts     []string
-	SSHArgs   []string
-	GrepArgs  []string
-	Parallel  int
-	Timeout   time.Duration
-	ColorMode string // "auto", "always", or "never"
+	Hosts      []string
+	SSHArgs    []string
+	GrepArgs   []string
+	Parallel   int
+	Timeout    time.Duration
+	ColorMode  string // "auto", "always", or "never"
+	OutputMode string // "grouped" or "raw"
 }
 
 // Run parses args, executes the grep-over-ssh fan-out, and returns the
@@ -56,25 +57,28 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 
+	stdoutColor := color.Enabled(cfg.ColorMode, stdout)
+
 	results := runner.Run(context.Background(), runner.Config{
 		Hosts:    cfg.Hosts,
 		SSHArgs:  cfg.SSHArgs,
-		GrepArgs: maybeForceGrepColor(cfg.GrepArgs, cfg.ColorMode, stdout),
+		GrepArgs: maybeForceGrepColor(cfg.GrepArgs, stdoutColor),
 		Parallel: cfg.Parallel,
 		Timeout:  cfg.Timeout,
+		Grouped:  cfg.OutputMode == "grouped",
+		Color:    stdoutColor,
 	}, stdout, stderr)
 
 	printSummary(results, cfg.ColorMode, stderr)
 	return reportExitCode(results, stderr, cfg.ColorMode)
 }
 
-// maybeForceGrepColor prepends --color=always to grepArgs when mugo's own
-// color decision (evaluated against w, the stream the matches will land on)
-// is enabled and the user hasn't already passed their own --color flag.
+// maybeForceGrepColor prepends --color=always to grepArgs when colorEnabled
+// is true and the user hasn't already passed their own --color flag.
 // Remote grep's stdout is a pipe over ssh, not a terminal, so grep's own
 // "--color=auto" default would otherwise never trigger.
-func maybeForceGrepColor(grepArgs []string, colorMode string, w io.Writer) []string {
-	if !color.Enabled(colorMode, w) {
+func maybeForceGrepColor(grepArgs []string, colorEnabled bool) []string {
+	if !colorEnabled {
 		return grepArgs
 	}
 	for _, a := range grepArgs {
@@ -133,6 +137,7 @@ func parseConfig(args []string, errOut io.Writer) (Config, error) {
 	parallelFlag := fs.Int("parallel", 0, "max concurrent ssh connections (default: min(len(hosts), 10))")
 	timeoutFlag := fs.Duration("timeout", defaultTimeout, "per-host timeout")
 	colorFlag := fs.String("color", "auto", `when to colorize output: "auto", "always", or "never" (also forces remote grep's own --color=always unless already specified)`)
+	outputFlag := fs.String("output", "grouped", `how to display output: "grouped" (each host's lines kept together) or "raw" (interleaved as it arrives)`)
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
@@ -142,6 +147,12 @@ func parseConfig(args []string, errOut io.Writer) (Config, error) {
 	case "auto", "always", "never":
 	default:
 		return Config{}, fmt.Errorf("invalid --color value %q (want auto, always, or never)", *colorFlag)
+	}
+
+	switch *outputFlag {
+	case "grouped", "raw":
+	default:
+		return Config{}, fmt.Errorf("invalid --output value %q (want grouped or raw)", *outputFlag)
 	}
 
 	hosts, err := resolveHosts(*hostsFlag, *groupFlag, *configFlag)
@@ -163,12 +174,13 @@ func parseConfig(args []string, errOut io.Writer) (Config, error) {
 	}
 
 	return Config{
-		Hosts:     hosts,
-		SSHArgs:   strings.Fields(*sshArgsFlag),
-		GrepArgs:  grepArgs,
-		Parallel:  parallel,
-		Timeout:   *timeoutFlag,
-		ColorMode: *colorFlag,
+		Hosts:      hosts,
+		SSHArgs:    strings.Fields(*sshArgsFlag),
+		GrepArgs:   grepArgs,
+		Parallel:   parallel,
+		Timeout:    *timeoutFlag,
+		ColorMode:  *colorFlag,
+		OutputMode: *outputFlag,
 	}, nil
 }
 
