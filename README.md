@@ -184,3 +184,24 @@ After all hosts finish, a per-host summary is printed:
 - `--ssh-args` is whitespace-split (`strings.Fields`), not a full shell tokenizer — a quoted path containing a space won't split correctly.
 - Killing a timed-out host kills the local `ssh` client, but cannot guarantee the remote command itself is killed (inherent to shelling out to `ssh` rather than speaking the SSH protocol directly).
 - No `--hosts-file`, no per-group ssh-args, no nested config groups, no retries.
+
+## Windows
+
+mugo works on Windows as long as an `ssh` client (e.g. the built-in Windows
+OpenSSH Client feature) is on your `PATH` — `%USERPROFILE%\.ssh\config` is
+read the same way `~/.ssh/config` is on macOS/Linux.
+
+One gotcha: **`cmd.exe` (Command Prompt) does not treat single quotes as a
+quoting mechanism** — only double quotes group text containing spaces into
+one argument. `'Connected to host'` in `cmd.exe` is passed through as four
+separate words (`'Connected`, `to`, `host'`, ...), not one pattern, which
+will make remote `grep` fail with confusing "No such file or directory"
+errors for words that got split off. Use double quotes for any grep
+argument containing spaces instead:
+
+```
+mugo --group prod -- "Connected to host" applog
+```
+
+PowerShell doesn't have this problem — both single and double quotes group
+text with spaces there, much like on macOS/Linux.
