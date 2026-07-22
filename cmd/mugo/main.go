@@ -1,7 +1,11 @@
 package main
 
-import "fmt"
+import (
+	"os"
+
+	"github.com/andershedstrom/mugo/internal/cli"
+)
 
 func main() {
-	fmt.Println("Hello World!")
+	os.Exit(cli.Run(os.Args[1:], os.Stdout, os.Stderr))
 }
