@@ -108,13 +108,15 @@ Only flat `group: [hosts...]` mappings are supported — no per-group
 ## Output
 
 Each output line is prefixed with the originating host. When color is
-enabled, each hostname gets its own color, picked deterministically from its
-name — so the same host always gets the same color, run after run, making
-it easy to visually track a given host across interleaved or grouped
-output. By default
-(`--output grouped`), each host's lines are kept together as one
-contiguous block, printed as soon as that host finishes — so output from a
-fast host never gets interrupted by a slower one:
+enabled (the default is `auto`, see `--color` above), each hostname's prefix
+is colored — a distinct color per hostname, picked deterministically from
+its name, so the same host always gets the same color, run after run,
+making it easy to visually track a given host across interleaved or grouped
+output.
+
+By default (`--output grouped`), each host's lines are also kept together
+as one contiguous block, printed as soon as that host finishes — so output
+from a fast host never gets interrupted by a slower one:
 
 ```
 web1: 2026-07-22 10:00:01 INFO starting up
