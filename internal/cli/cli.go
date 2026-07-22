@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/andershedstrom/mugo/internal/color"
 	"github.com/andershedstrom/mugo/internal/config"
 	"github.com/andershedstrom/mugo/internal/runner"
 )
@@ -35,11 +36,12 @@ const defaultTimeout = 30 * time.Second
 
 // Config is the fully parsed and validated set of options for one mugo run.
 type Config struct {
-	Hosts    []string
-	SSHArgs  []string
-	GrepArgs []string
-	Parallel int
-	Timeout  time.Duration
+	Hosts     []string
+	SSHArgs   []string
+	GrepArgs  []string
+	Parallel  int
+	Timeout   time.Duration
+	ColorMode string // "auto", "always", or "never"
 }
 
 // Run parses args, executes the grep-over-ssh fan-out, and returns the
@@ -57,21 +59,61 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	results := runner.Run(context.Background(), runner.Config{
 		Hosts:    cfg.Hosts,
 		SSHArgs:  cfg.SSHArgs,
-		GrepArgs: cfg.GrepArgs,
+		GrepArgs: maybeForceGrepColor(cfg.GrepArgs, cfg.ColorMode, stdout),
 		Parallel: cfg.Parallel,
 		Timeout:  cfg.Timeout,
 	}, stdout, stderr)
 
-	return reportExitCode(results, stderr)
+	printSummary(results, cfg.ColorMode, stderr)
+	return reportExitCode(results, stderr, cfg.ColorMode)
+}
+
+// maybeForceGrepColor prepends --color=always to grepArgs when mugo's own
+// color decision (evaluated against w, the stream the matches will land on)
+// is enabled and the user hasn't already passed their own --color flag.
+// Remote grep's stdout is a pipe over ssh, not a terminal, so grep's own
+// "--color=auto" default would otherwise never trigger.
+func maybeForceGrepColor(grepArgs []string, colorMode string, w io.Writer) []string {
+	if !color.Enabled(colorMode, w) {
+		return grepArgs
+	}
+	for _, a := range grepArgs {
+		if a == "--color" || strings.HasPrefix(a, "--color=") {
+			return grepArgs
+		}
+	}
+	out := make([]string, 0, len(grepArgs)+1)
+	out = append(out, "--color=always")
+	return append(out, grepArgs...)
+}
+
+// printSummary prints a one-line, per-host outcome report after a run
+// completes: a green check for a match, a plain bullet for no match, and a
+// red cross with the failure reason for anything else.
+func printSummary(results []runner.Result, colorMode string, w io.Writer) {
+	enabled := color.Enabled(colorMode, w)
+	for _, r := range results {
+		switch {
+		case r.Err != nil:
+			fmt.Fprintf(w, "  %s %s: %s\n", color.Paint(enabled, color.Red, "✗"), r.Host, r.Err)
+		case r.ExitCode == 0:
+			fmt.Fprintf(w, "  %s %s\n", color.Paint(enabled, color.Green, "✓"), r.Host)
+		case r.ExitCode == 1:
+			fmt.Fprintf(w, "  · %s (no match)\n", r.Host)
+		default:
+			fmt.Fprintf(w, "  %s %s: ssh/grep exited with code %d\n", color.Paint(enabled, color.Red, "✗"), r.Host, r.ExitCode)
+		}
+	}
 }
 
 // reportExitCode computes the aggregate exit code and, when it is 1 (ran
 // cleanly everywhere, no host matched), prints a message so that outcome
 // isn't mistaken for an error hidden behind a bare "exit status 1".
-func reportExitCode(results []runner.Result, stderr io.Writer) int {
+func reportExitCode(results []runner.Result, stderr io.Writer, colorMode string) int {
 	code := exitCode(results)
 	if code == 1 {
-		fmt.Fprintln(stderr, "mugo: no match found on any host")
+		enabled := color.Enabled(colorMode, stderr)
+		fmt.Fprintln(stderr, color.Paint(enabled, color.Yellow, "mugo: no match found on any host"))
 	}
 	return code
 }
@@ -90,9 +132,16 @@ func parseConfig(args []string, errOut io.Writer) (Config, error) {
 	sshArgsFlag := fs.String("ssh-args", "", `ssh options, e.g. "-i ~/.ssh/id_rsa -J bastion.example.com" (whitespace-split, no quote support)`)
 	parallelFlag := fs.Int("parallel", 0, "max concurrent ssh connections (default: min(len(hosts), 10))")
 	timeoutFlag := fs.Duration("timeout", defaultTimeout, "per-host timeout")
+	colorFlag := fs.String("color", "auto", `when to colorize output: "auto", "always", or "never" (also forces remote grep's own --color=always unless already specified)`)
 
 	if err := fs.Parse(args); err != nil {
 		return Config{}, err
+	}
+
+	switch *colorFlag {
+	case "auto", "always", "never":
+	default:
+		return Config{}, fmt.Errorf("invalid --color value %q (want auto, always, or never)", *colorFlag)
 	}
 
 	hosts, err := resolveHosts(*hostsFlag, *groupFlag, *configFlag)
@@ -114,11 +163,12 @@ func parseConfig(args []string, errOut io.Writer) (Config, error) {
 	}
 
 	return Config{
-		Hosts:    hosts,
-		SSHArgs:  strings.Fields(*sshArgsFlag),
-		GrepArgs: grepArgs,
-		Parallel: parallel,
-		Timeout:  *timeoutFlag,
+		Hosts:     hosts,
+		SSHArgs:   strings.Fields(*sshArgsFlag),
+		GrepArgs:  grepArgs,
+		Parallel:  parallel,
+		Timeout:   *timeoutFlag,
+		ColorMode: *colorFlag,
 	}, nil
 }
 

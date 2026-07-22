@@ -11,6 +11,49 @@ import (
 	"github.com/andershedstrom/mugo/internal/runner"
 )
 
+func TestMaybeForceGrepColor_DisabledLeavesArgsUnchanged(t *testing.T) {
+	in := []string{"-i", "-r", "ERROR"}
+	got := maybeForceGrepColor(in, "never", os.Stdout)
+	if len(got) != len(in) || got[0] != in[0] {
+		t.Errorf("maybeForceGrepColor = %v, want unchanged %v", got, in)
+	}
+}
+
+func TestMaybeForceGrepColor_PrependsColorAlwaysWhenEnabled(t *testing.T) {
+	got := maybeForceGrepColor([]string{"-i", "-r", "ERROR"}, "always", &strings.Builder{})
+	want := []string{"--color=always", "-i", "-r", "ERROR"}
+	if len(got) != len(want) {
+		t.Fatalf("maybeForceGrepColor = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Errorf("maybeForceGrepColor[%d] = %q, want %q", i, got[i], want[i])
+		}
+	}
+}
+
+func TestMaybeForceGrepColor_RespectsExistingColorFlag(t *testing.T) {
+	cases := [][]string{
+		{"--color", "-i", "ERROR"},
+		{"--color=auto", "-i", "ERROR"},
+		{"--color=never", "-i", "ERROR"},
+	}
+	for _, in := range cases {
+		got := maybeForceGrepColor(in, "always", &strings.Builder{})
+		if len(got) != len(in) || got[0] != in[0] {
+			t.Errorf("maybeForceGrepColor(%v) = %v, want unchanged", in, got)
+		}
+	}
+}
+
+func TestMaybeForceGrepColor_AutoNonTerminalLeavesUnchanged(t *testing.T) {
+	in := []string{"-i", "ERROR"}
+	got := maybeForceGrepColor(in, "auto", &strings.Builder{})
+	if len(got) != len(in) || got[0] != in[0] {
+		t.Errorf("maybeForceGrepColor = %v, want unchanged %v", got, in)
+	}
+}
+
 func TestParseConfig_MissingHosts(t *testing.T) {
 	var errOut strings.Builder
 	_, err := parseConfig([]string{"--", "pattern"}, &errOut)
@@ -263,7 +306,7 @@ func TestReportExitCode_PrintsMessageOnlyWhenNoMatchFound(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			var stderr strings.Builder
-			got := reportExitCode(c.results, &stderr)
+			got := reportExitCode(c.results, &stderr, "auto")
 			if got != c.wantCode {
 				t.Errorf("reportExitCode(%v) = %d, want %d", c.results, got, c.wantCode)
 			}
@@ -272,5 +315,66 @@ func TestReportExitCode_PrintsMessageOnlyWhenNoMatchFound(t *testing.T) {
 				t.Errorf("stderr = %q, wantMessage = %v", stderr.String(), c.wantMessage)
 			}
 		})
+	}
+}
+
+func TestReportExitCode_ColorsMessageWhenEnabled(t *testing.T) {
+	var stderr strings.Builder
+	reportExitCode([]runner.Result{{Host: "h1", ExitCode: 1}}, &stderr, "always")
+	if !strings.Contains(stderr.String(), "\033[") {
+		t.Errorf("stderr = %q, want it to contain an ANSI escape code", stderr.String())
+	}
+}
+
+func TestParseConfig_InvalidColorValue(t *testing.T) {
+	var errOut strings.Builder
+	_, err := parseConfig([]string{"--hosts", "h1", "--color", "rainbow", "--", "pattern"}, &errOut)
+	if err == nil || !strings.Contains(err.Error(), "invalid --color value") {
+		t.Errorf("err = %v, want it to mention invalid --color value", err)
+	}
+}
+
+func TestParseConfig_ColorModeDefaultsToAuto(t *testing.T) {
+	var errOut strings.Builder
+	cfg, err := parseConfig([]string{"--hosts", "h1", "--", "pattern"}, &errOut)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if cfg.ColorMode != "auto" {
+		t.Errorf("ColorMode = %q, want %q", cfg.ColorMode, "auto")
+	}
+}
+
+func TestPrintSummary(t *testing.T) {
+	results := []runner.Result{
+		{Host: "h1", ExitCode: 0},
+		{Host: "h2", ExitCode: 1},
+		{Host: "h3", Err: errors.New("timed out")},
+		{Host: "h4", ExitCode: 255},
+	}
+	var buf strings.Builder
+	printSummary(results, "never", &buf)
+	out := buf.String()
+
+	for _, want := range []string{
+		"h1",
+		"h2 (no match)",
+		"h3: timed out",
+		"h4: ssh/grep exited with code 255",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("summary = %q, want it to contain %q", out, want)
+		}
+	}
+	if strings.Contains(out, "\033[") {
+		t.Errorf("summary = %q, want no ANSI codes with color mode never", out)
+	}
+}
+
+func TestPrintSummary_ColorsWhenAlways(t *testing.T) {
+	var buf strings.Builder
+	printSummary([]runner.Result{{Host: "h1", ExitCode: 0}}, "always", &buf)
+	if !strings.Contains(buf.String(), "\033[") {
+		t.Errorf("summary = %q, want it to contain an ANSI escape code", buf.String())
 	}
 }
