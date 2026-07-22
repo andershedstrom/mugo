@@ -1,1 +1,137 @@
-# MUGO
+# mugo
+
+`mugo` runs `grep` in parallel over SSH against a list of hosts — think of it
+as a minimal, purpose-built `pssh`/`parallel-ssh` for grep. It shells out to
+your system's real `ssh` binary, so anything your `ssh` already supports
+(`~/.ssh/config` host aliases, `ProxyJump`/jump hosts, `ssh-agent`,
+`known_hosts`) works with `mugo` for free.
+
+## How the command line works
+
+Common `grep` flags and common `ssh` flags collide (`-i` means "ignore case"
+in grep, but "identity file" in ssh), so `mugo` never mixes them in the same
+namespace:
+
+- **`mugo`'s own flags** are always long-form (`--hosts`, `--group`, `--ssh-args`, ...).
+- **`--ssh-args`** takes a single quoted string of real ssh options, forwarded as-is to the local `ssh` process.
+- **Everything after a literal `--`** is the grep invocation (flags, pattern, paths) and is forwarded verbatim to `grep` on each remote host.
+
+```
+mugo --hosts host1,host2,... [flags] -- <grep args...>
+```
+
+## Building
+
+Requires Go 1.26.3+ and a working `ssh` client on your `PATH`.
+
+```
+go build -o mugo ./cmd/mugo
+```
+
+Or run it directly during development:
+
+```
+go run ./cmd/mugo --hosts host1,host2 -- -i 'ERROR' /var/log
+```
+
+## Usage
+
+```
+mugo --hosts host1,host2,... [--ssh-args "ssh options"] [--parallel N] [--timeout D] [--color auto|always|never] -- <grep args...>
+mugo --group name [--config path] [--ssh-args "ssh options"] [--parallel N] [--timeout D] [--color auto|always|never] -- <grep args...>
+```
+
+| Flag          | Default              | Description |
+|---------------|----------------------|-------------|
+| `--hosts`     | *(required unless `--group`)* | Comma-separated list of hosts to run grep on. |
+| `--group`     | `""`                 | Name of a host group from the config file (mutually exclusive with `--hosts`). |
+| `--config`    | `""`                 | Path to the YAML config file. Only used with `--group`; defaults to `~/.mugo` if omitted. |
+| `--ssh-args`  | `""`                 | ssh options, e.g. `"-i ~/.ssh/id_rsa -J bastion.example.com"` (whitespace-split, no quote support). |
+| `--parallel`  | `min(len(hosts), 10)`| Max concurrent ssh connections. |
+| `--timeout`   | `30s`                | Per-host timeout. |
+| `--color`     | `auto`               | `auto`, `always`, or `never` — colors the per-host summary and, when enabled, forces remote grep's own `--color=always` unless you've already passed your own `--color` flag after `--`. |
+
+## Examples
+
+Basic run against a few hosts:
+
+```
+mugo --hosts web1,web2,web3 -- -i -r 'ERROR' /var/log
+```
+
+Using a jump host and a specific identity file:
+
+```
+mugo --hosts db1.internal --ssh-args "-i ~/.ssh/id_rsa -J bastion.example.com" -- -A 3 -B 2 'panic' /var/log/app.log
+```
+
+Higher parallelism and a shorter timeout for a large fleet:
+
+```
+mugo --hosts $(seq -f 'web%02g' 1 50 | paste -sd,) --parallel 20 --timeout 10s -- -c 'OutOfMemory' /var/log/app.log
+```
+
+Force colored match highlighting even when `--color` is left at its default:
+
+```
+mugo --hosts web1,web2 --color always -- -i -r 'ERROR' /var/log
+```
+
+### Host groups via a config file
+
+Instead of typing `--hosts` every time, group hosts under a name in a YAML
+config file (default location: `~/.mugo`):
+
+```yaml
+prod:
+  - web1.prod.example.com
+  - web2.prod.example.com
+  - web3.prod.example.com
+
+staging:
+  - web1.staging.example.com
+  - web2.staging.example.com
+
+dev:
+  - web1.dev.example.com
+```
+
+```
+mugo --group prod -- -i -r 'ERROR' /var/log
+mugo --group staging --config ./my-hosts.yaml -- -i -r 'ERROR' /var/log
+```
+
+Only flat `group: [hosts...]` mappings are supported — no per-group
+`--ssh-args`, no nested groups.
+
+## Output
+
+Each output line is prefixed with the originating host, and stdout/stderr
+are streamed as they arrive so slow hosts don't block fast ones:
+
+```
+web1: 2026-07-22 10:00:02 ERROR disk full on /var
+web2: 2026-07-22 10:00:04 ERROR connection refused
+```
+
+After all hosts finish, a per-host summary is printed:
+
+```
+  ✓ web1              # match found
+  · web2 (no match)
+  ✗ web3: timed out after 30s
+```
+
+## Exit codes
+
+`mugo` mirrors `grep`'s own exit codes, aggregated across all hosts:
+
+- **0** — at least one host matched.
+- **1** — every host ran cleanly, but none matched.
+- **2** — at least one host had an ssh connection failure, a grep error, or a local error (e.g. timeout). Errors always take priority over a match found elsewhere, so an unreachable host is never hidden behind another host's success.
+
+## Known limitations
+
+- `--ssh-args` is whitespace-split (`strings.Fields`), not a full shell tokenizer — a quoted path containing a space won't split correctly.
+- Killing a timed-out host kills the local `ssh` client, but cannot guarantee the remote command itself is killed (inherent to shelling out to `ssh` rather than speaking the SSH protocol directly).
+- No `--hosts-file`, no per-group ssh-args, no nested config groups, no retries.
